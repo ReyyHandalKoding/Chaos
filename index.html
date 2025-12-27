@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<title>Chaos Snake — Steam Tier</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+:root{--bg:#0b0b0b;--fg:#e8e8e8;--acc:#00ff7f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,Arial;overflow:hidden}
+canvas{display:block}
+button{background:#111;color:#fff;border:1px solid #333;padding:8px 12px;border-radius:8px}
+button:hover{border-color:#666}
+.hud{position:fixed;top:10px;left:10px;font-size:13px}
+.top{position:fixed;top:10px;right:10px;display:flex;gap:6px}
+.menu, .settings{
+  position:fixed;inset:0;background:rgba(0,0,0,.8);
+  display:flex;align-items:center;justify-content:center
+}
+.card{background:#111;border:1px solid #333;border-radius:14px;padding:18px;min-width:260px}
+.card h2{margin:0 0 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+small{opacity:.7}
+.joy{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
+     width:120px;height:120px;border-radius:50%;border:2px solid #555;display:none}
+.stick{position:absolute;left:50%;top:50%;width:40px;height:40px;border-radius:50%;
+       background:#888;transform:translate(-50%,-50%)}
+@media (pointer:coarse){.joy{display:block}}
+</style>
+</head>
+<body>
+
+<div class="hud">
+  🐍 Chaos Snake — Steam Tier<br>
+  Score: <b id="sc">0</b> | Best: <b id="best">0</b> | Lv: <b id="lv">1</b>
+</div>
+<div class="top">
+  <button id="pauseBtn">⏸</button>
+  <button id="setBtn">⚙️</button>
+</div>
+
+<div class="joy" id="joy"><div class="stick" id="stick"></div></div>
+<canvas id="c"></canvas>
+
+<!-- MENU -->
+<div class="menu" id="menu">
+  <div class="card">
+    <h2>Chaos Snake</h2>
+    <small>Steam-tier web build</small><br><br>
+    <div class="row">
+      <button onclick="start()">▶ Play</button>
+      <button onclick="resetSave()">🧹 Reset Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- SETTINGS -->
+<div class="settings" id="settings" style="display:none">
+  <div class="card">
+    <h2>Settings</h2>
+    <div class="row">
+      <label>Speed <input type="range" min="2" max="6" value="3" id="spd"></label>
+      <label>Zoom <input type="range" min="8" max="14" value="11" id="zm"></label>
+    </div><br>
+    <div class="row">
+      <button onclick="closeSettings()">OK</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===== CORE ===== */
+const c=document.getElementById('c'),ctx=c.getContext('2d');
+function rs(){c.width=innerWidth;c.height=innerHeight} rs(); onresize=rs;
+
+const scEl=document.getElementById('sc'),bestEl=document.getElementById('best'),lvEl=document.getElementById('lv');
+const pauseBtn=document.getElementById('pauseBtn'), setBtn=document.getElementById('setBtn');
+const menu=document.getElementById('menu'), settings=document.getElementById('settings');
+
+let save=JSON.parse(localStorage.chaosSnake||'{}');
+let best=save.best||0, level=save.level||1;
+bestEl.textContent=best; lvEl.textContent=level;
+
+let running=false, paused=false;
+let speed=3, zoom=11;
+
+/* ===== WORLD ===== */
+let cam={x:0,y:0}, score=0;
+let snake=[{x:0,y:0}], dir={x:3,y:0};
+let food=rp(), power=null, obstacles=[], bots=[], parts=[];
+
+function rp(){return{x:Math.random()*3000-1500,y:Math.random()*3000-1500}}
+function spawn(){
+  score=0; scEl.textContent=0; snake=[{x:0,y:0}]; dir={x:speed,y:0};
+  food=rp(); power=null; parts=[]; obstacles=[]; bots=[];
+  for(let i=0;i<level+4;i++) bots.push(nb());
+  for(let i=0;i<level*4;i++) obstacles.push(rp());
+}
+function nb(){return{b:[rp()],l:30+Math.random()*40}}
+
+/* ===== INPUT ===== */
+addEventListener('keydown',e=>{
+  if(e.key=='p')togglePause();
+  if(e.key=='w'||e.key=='ArrowUp')dir={x:0,y:-speed}
+  if(e.key=='s'||e.key=='ArrowDown')dir={x:0,y:speed}
+  if(e.key=='a'||e.key=='ArrowLeft')dir={x:-speed,y:0}
+  if(e.key=='d'||e.key=='ArrowRight')dir={x:speed,y:0}
+});
+
+const joy=document.getElementById('joy'),stick=document.getElementById('stick');
+joy.addEventListener('touchmove',e=>{
+  const t=e.touches[0],r=joy.getBoundingClientRect();
+  let dx=t.clientX-(r.left+r.width/2),dy=t.clientY-(r.top+r.height/2);
+  const l=Math.hypot(dx,dy)||1;dx/=l;dy/=l;
+  dir={x:dx*speed,y:dy*speed};
+  stick.style.transform=`translate(${dx*30-50}%,${dy*30-50}%)`;
+},{passive:true});
+joy.addEventListener('touchend',()=>stick.style.transform="translate(-50%,-50%)");
+
+/* ===== UI ===== */
+pauseBtn.onclick=togglePause;
+setBtn.onclick=()=>settings.style.display='flex';
+function closeSettings(){
+  speed=+document.getElementById('spd').value;
+  zoom=+document.getElementById('zm').value;
+  settings.style.display='none';
+}
+function togglePause(){ if(!running) return; paused=!paused }
+function start(){ menu.style.display='none'; running=true; paused=false; spawn() }
+function resetSave(){ localStorage.removeItem('chaosSnake'); location.reload() }
+
+/* ===== GAME ===== */
+function update(){
+  if(!running||paused) return;
+  const h={x:snake[0].x+dir.x,y:snake[0].y+dir.y}; snake.unshift(h);
+
+  // eat
+  if(Math.hypot(h.x-food.x,h.y-food.y)<12){
+    score++; scEl.textContent=score;
+    if(score%8===0) power={t:Date.now(),type:Math.random()<.5?'boost':'magnet'};
+    food=rp();
+    for(let i=0;i<10;i++) parts.push({x:h.x,y:h.y,vx:Math.random()*2-1,vy:Math.random()*2-1,l:30});
+  } else snake.pop();
+
+  // power
+  if(power){
+    if(power.type==='boost'){ dir.x*=1.02; dir.y*=1.02 }
+    if(Date.now()-power.t>2500) power=null;
+  }
+
+  // bots chase food
+  bots.forEach(b=>{
+    const bh=b.b[0],dx=food.x-bh.x,dy=food.y-bh.y,l=Math.hypot(dx,dy)||1;
+    b.b.unshift({x:bh.x+dx/l*2,y:bh.y+dy/l*2});
+    if(b.b.length>b.l) b.b.pop();
+  });
+
+  // collisions
+  bots.forEach(b=>b.b.forEach(p=>{
+    if(Math.hypot(h.x-p.x,h.y-p.y)<7) die();
+  }));
+  obstacles.forEach(o=>{
+    if(Math.hypot(h.x-o.x,h.y-o.y)<10) die();
+  });
+
+  // particles
+  parts.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.l--});
+  parts=parts.filter(p=>p.l>0);
+
+  // level up
+  if(score>0 && score%15===0){
+    level++; lvEl.textContent=level;
+    localStorage.chaosSnake=JSON.stringify({best:Math.max(best,score),level});
+    bots.push(nb()); obstacles.push(rp());
+  }
+}
+function die(){
+  running=false;
+  best=Math.max(best,score); bestEl.textContent=best;
+  localStorage.chaosSnake=JSON.stringify({best,level});
+  alert(`MATI 😹\nScore ${score}`);
+  menu.style.display='flex';
+}
+
+/* ===== RENDER ===== */
+function draw(){
+  ctx.fillStyle="#0b0b0b"; ctx.fillRect(0,0,c.width,c.height);
+  if(!running) return;
+  ctx.save();
+  cam.x+=(c.width/2-snake[0].x-cam.x)*.08;
+  cam.y+=(c.height/2-snake[0].y-cam.y)*.08;
+  ctx.translate(cam.x,cam.y); ctx.scale(zoom/10,zoom/10);
+
+  // food
+  ctx.fillStyle="red"; ctx.beginPath(); ctx.arc(food.x,food.y,7,0,Math.PI*2); ctx.fill();
+  // power
+  if(power){ ctx.fillStyle="#ffd700"; ctx.fillRect(food.x-4,food.y-18,8,8); }
+  // obstacles
+  ctx.fillStyle="#555"; obstacles.forEach(o=>ctx.fillRect(o.x,o.y,8,8));
+  // snake
+  ctx.fillStyle="#00ff7f"; snake.forEach(p=>ctx.fillRect(p.x,p.y,6,6));
+  // bots
+  ctx.fillStyle="#00bfff"; bots.forEach(b=>b.b.forEach(p=>ctx.fillRect(p.x,p.y,5,5)));
+  // particles
+  ctx.fillStyle="#ff0"; parts.forEach(p=>ctx.fillRect(p.x,p.y,2,2));
+
+  ctx.restore();
+}
+(function loop(){ update(); draw(); requestAnimationFrame(loop) })();
+</script>
+</body>
+</html>
